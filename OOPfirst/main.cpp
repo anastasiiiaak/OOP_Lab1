@@ -4,101 +4,91 @@
 //
 //  Created by Анастасия Калегина on 31.10.2026.
 //
-
 #include <iostream>
 #include "Warehouse.h"
 #include "Factory.h"
+#include "OrderManager.h"
+#include "DeliveryProxy.h"
 #include <stdexcept>
+
+class ConsoleObserver : public OrderObserver {
+public:
+    void onStatusChanged(int orderId, OrderStatus oldStatus, OrderStatus newStatus) override {
+        std::cout << "[OBSERVER] Заказ #" << orderId
+                  << " изменил статус: " << static_cast<int>(oldStatus)
+                  << " -> " << static_cast<int>(newStatus) << std::endl;
+    }
+};
 
 int main() {
     setlocale(LC_ALL, "Russian");
 
+    std::cout << "=== ЛР1: ТЕСТИРОВАНИЕ СКЛАДА ===" << std::endl;
     try {
-        std::cout << "=== 1: Создание 6 типов товаров и обход ===" << std::endl;
         Warehouse mainWarehouse(10);
-        
         SmartphoneFactory smFactory;
-        LaptopFactory lapFactory;
-        TShirtFactory tshirtFactory;
-        JacketFactory jackFactory;
-        MilkFactory milkFactory;
-        BreadFactory breadFactory;
-
         mainWarehouse.addProduct(smFactory.createProduct(50000, 5, 0.2));
-        mainWarehouse.addProduct(lapFactory.createProduct(80000, 3, 1.5));
-        mainWarehouse.addProduct(tshirtFactory.createProduct(2000, 10, 0.3));
-        mainWarehouse.addProduct(jackFactory.createProduct(10000, 4, 0.8));
-        mainWarehouse.addProduct(milkFactory.createProduct(200, 50, 1.0));
-        mainWarehouse.addProduct(breadFactory.createProduct(100, 20, 0.5));
-
-        for (auto it = mainWarehouse.begin(); it != mainWarehouse.end(); ++it) {
-            std::cout << "ID: " << it->getId() << " | " << it->getName()
-                      << " | Цена: " << it->getPrice().getValue() << " коп. | Кол-во: " << it->getQuantity().getValue() << std::endl;
-        }
-
-        std::cout << "\n=== 2: Два независимых обхода ===" << std::endl;
-        auto it1 = mainWarehouse.begin();
-        auto it2 = mainWarehouse.begin();
-        ++it1; ++it1;
-        std::cout << "Итератор 1 (сдвинут на 2): " << (*it1)->getName() << std::endl;
-        std::cout << "Итератор 2 (в начале): " << (*it2)->getName() << std::endl;
-
-        std::cout << "\n=== 3: Копирование (глубокая копия) ===" << std::endl;
+        
         Warehouse copyWarehouse = mainWarehouse;
         copyWarehouse.findById(1)->changeQuantity(-2);
         std::cout << "Оригинал ID 1: " << mainWarehouse.findById(1)->getQuantity().getValue() << " шт." << std::endl;
         std::cout << "Копия ID 1: " << copyWarehouse.findById(1)->getQuantity().getValue() << " шт. (независимы)" << std::endl;
+    } catch (const std::exception& e) {
+        std::cerr << "Ошибка ЛР1: " << e.what() << std::endl;
+    }
 
-        std::cout << "\n=== 4: Перенос товара ===" << std::endl;
-        Warehouse destWarehouse(2);
+    std::cout << "\n=== ЛР2: ТЕСТИРОВАНИЕ ЗАКАЗОВ ===" << std::endl;
+    OrderManager manager;
+    ConsoleObserver observer;
+
+    try {
+        std::cout << "--- 1. Создание заказа ---" << std::endl;
+        Order* order = manager.createOrder("Иван");
+        order->addObserver(&observer);
+
+        SmartphoneFactory smFactory;
+        MilkFactory milkFactory;
         
-        mainWarehouse.transferProduct(3, destWarehouse);
-        std::cout << "Успешно перенесен ID 3 (Футболка)." << std::endl;
-        mainWarehouse.transferProduct(4, destWarehouse);
-        std::cout << "Успешно перенесен ID 4 (Куртка)." << std::endl;
+        order->addItem(smFactory.createProduct(50000, 1, 0.2), 1); // 500 руб, 0.2 кг
+        order->addItem(milkFactory.createProduct(200, 2, 1.0), 2);  // 4 руб, 2 кг
+        std::cout << *order << std::endl;
+
+        std::cout << "\n--- 2. Тест Прокси (Кеш) ---" << std::endl;
+        auto proxy = std::make_unique<DeliveryProxy>(std::make_unique<CourierDelivery>());
+        order->setDelivery(std::move(proxy));
+        
+        std::cout << "Первый запрос цены доставки:" << std::endl;
+        order->recalculate();
+        
+        std::cout << "Второй запрос (должен быть кеш):" << std::endl;
+        order->recalculate();
+
+        std::cout << "\n--- 3. Тест акций ---" << std::endl;
+        order->applyDiscount(std::make_unique<PercentageDiscount>(10)); // Скидка 10%
+        order->applyDiscount(std::make_unique<CashbackDiscount>(5));    // Кэшбэк 5%
+        order->applyDiscount(std::make_unique<FreeDeliveryDiscount>()); // Бесплатная доставка
+        std::cout << "С акциями: " << *order << " | Кэшбэк: " << order->getCashback().getValue() / 100.0 << " руб." << std::endl;
+
+        std::cout << "\n--- 4. Жизненный цикл (Observer) ---" << std::endl;
+        order->setStatus(OrderStatus::PAID);    // Observer сработает
+        order->setStatus(OrderStatus::PAID);    // Observer НЕ сработает (повтор)
+        order->setStatus(OrderStatus::SHIPPED);
+        std::cout << "Оборот магазина: " << manager.getTurnover().getValue() / 100.0 << " руб." << std::endl;
+
+        std::cout << "\n--- 5. Отказ доставки (вес > 20 кг) ---" << std::endl;
+        Order* heavyOrder = manager.createOrder("Петр");
+        heavyOrder->addItem(milkFactory.createProduct(100, 25, 1.0), 25); // 25 кг
+        auto postProxy = std::make_unique<DeliveryProxy>(std::make_unique<PostDelivery>());
+        heavyOrder->setDelivery(std::move(postProxy));
         
         try {
-            mainWarehouse.transferProduct(5, destWarehouse);
+            heavyOrder->recalculate();
         } catch (const std::exception& e) {
-            std::cout << "[ОТКАЗ ПЕРЕНОСА] " << e.what() << std::endl;
-            std::cout << "(Товар остался на исходном складе)" << std::endl;
+            std::cout << "[ПЕРЕХВАЧЕНО] " << e.what() << std::endl;
         }
 
-        std::cout << "\n=== 5: Поиск и удаление ===" << std::endl;
-        auto electronics = mainWarehouse.findByCategory("electronics");
-        std::cout << "Найдено электроники: " << electronics.size() << std::endl;
-        
-        bool removed = mainWarehouse.removeById(2);
-        std::cout << "Удаление ID 2: " << (removed ? "Успешно" : "Не найден") << std::endl;
-        bool removedAgain = mainWarehouse.removeById(2);
-        std::cout << "Повторное удаление ID 2: " << (removedAgain ? "Успешно" : "Не найден") << std::endl;
-
     } catch (const std::exception& e) {
-        std::cerr << "КРИТИЧЕСКАЯ ОШИБКА: " << e.what() << std::endl;
-    }
-
-    std::cout << "\n=== 6: Проверка ошибок ===" << std::endl;
-    try {
-        Price badPrice(-100);
-    } catch (const std::exception& e) {
-        std::cout << "[Валидация цены] " << e.what() << std::endl;
-    }
-
-    try {
-        Warehouse smallWh(1);
-        smallWh.addProduct(std::make_unique<Milk>(100, 5, 1.0));
-        smallWh.addProduct(std::make_unique<Bread>(50, 10, 0.5));
-    } catch (const std::exception& e) {
-        std::cout << "[Лимит склада] " << e.what() << std::endl;
-    }
-
-    try {
-        Warehouse emptyWh(5);
-        std::cout << "Обход пустого склада: ";
-        for (auto it = emptyWh.begin(); it != emptyWh.end(); ++it) std::cout << "Товар ";
-        std::cout << "(пусто)" << std::endl;
-    } catch (const std::exception& e) {
-        std::cout << "[Ошибка] " << e.what() << std::endl;
+        std::cerr << "КРИТИЧЕСКАЯ ОШИБКА ЛР2: " << e.what() << std::endl;
     }
 
     return 0;
